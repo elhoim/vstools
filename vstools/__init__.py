@@ -1,3 +1,3 @@
 """Visual Studio tools for the libyal projects."""
 
-__version__ = "20261213"
+__version__ = "20261231"
