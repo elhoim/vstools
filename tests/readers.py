@@ -64,6 +64,19 @@ class VS2008ProjectFileReaderTest(test_lib.BaseTestCase):
 
     # pylint: disable=protected-access
 
+    def _CreateFileReader(self, lines):
+        """Creates a project file reader of lines of text.
+
+        Args:
+          lines (list[str]): lines of text.
+
+        Returns:
+          VS2008ProjectFileReader: project file reader.
+        """
+        file_reader = readers.VS2008ProjectFileReader()
+        file_reader._file = io.BytesIO("\r\n".join(lines).encode("utf-8"))
+        return file_reader
+
     # TODO: add tests for _ParseConfigurationOption function.
 
     def testParseConfigurationOption(self):
@@ -120,8 +133,6 @@ class VS2008ProjectFileReaderTest(test_lib.BaseTestCase):
 
         project_configuration = file_reader._ReadConfiguration("")
         self.assertIsNone(project_configuration)
-
-    # TODO: add tests for _ReadConfigurations function.
 
     def testReadFiles(self):
         """Tests the _ReadFiles function."""
@@ -229,6 +240,211 @@ class VS2008ProjectFileReaderTest(test_lib.BaseTestCase):
 
         file_reader.Close()
 
+    def testReadConfigurationWithTools(self):
+        """Tests the _ReadConfiguration function with tools."""
+        file_reader = self._CreateFileReader(
+            [
+                '\t\t\tName="Release|Win32"',
+                '\t\t\tConfigurationType="2"',
+                '\t\t\tManagedExtensions="1"',
+                '\t\t\tWholeProgramOptimization="1"',
+                "\t\t\t>",
+                "\t\t\t<Tool",
+                '\t\t\t\tName="VCCustomBuildTool"',
+                "\t\t\t/>",
+                "\t\t\t<Tool",
+                '\t\t\t\tName="VCCLCompilerTool"',
+                '\t\t\t\tAdditionalIncludeDirectories="..\\a;..\\b"',
+                '\t\t\t\tPreprocessorDefinitions="WIN32;NDEBUG"',
+                '\t\t\t\tWarningLevel="4"',
+                "\t\t\t/>",
+                "\t\t\t<Tool",
+                '\t\t\t\tName="VCLibrarianTool"',
+                '\t\t\t\tOutputFile="test.lib"',
+                '\t\t\t\tIgnoreAllDefaultLibraries="false"',
+                "\t\t\t/>",
+                "\t\t\t<Tool",
+                '\t\t\t\tName="VCLinkerTool"',
+                '\t\t\t\tAdditionalDependencies="a.lib b.lib"',
+                '\t\t\t\tAdditionalLibraryDirectories="c;d"',
+                '\t\t\t\tOutputFile="test.dll"',
+                '\t\t\t\tSubSystem="1"',
+                "\t\t\t/>",
+                "\t\t</Configuration>",
+                '\t\t\tCharacterSet="1"',
+            ]
+        )
+
+        project_configuration = file_reader._ReadConfiguration("<Configuration")
+
+        expected_values = {
+            "additional_dependencies": ["a.lib", "b.lib"],
+            "character_set": "",
+            "include_directories": ["..\\a", "..\\b"],
+            "librarian_ignore_defaults": "false",
+            "librarian_output_file": "test.lib",
+            "library_directories": ["c", "d"],
+            "linker_output_file": "test.dll",
+            "managed_extensions": "1",
+            "name": "Release",
+            "output_type": "2",
+            "platform": "Win32",
+            "preprocessor_definitions": "WIN32;NDEBUG",
+            "sub_system": "1",
+            "target_machine": "1",
+            "warning_level": "4",
+            "whole_program_optimization": "1",
+        }
+        for name, expected_value in expected_values.items():
+            self.assertEqual(
+                getattr(project_configuration, name), expected_value, msg=name
+            )
+
+    def testReadConfigurationTargetMachine(self):
+        """Tests the _ReadConfiguration function and the target machine."""
+        test_cases = [
+            ("x64", None, "2"),
+            ("Itanium", None, ""),
+            ("x64", "17", "17"),
+        ]
+        for platform, target_machine, expected_target_machine in test_cases:
+            lines = [f'Name="Release|{platform:s}"']
+            if target_machine:
+                lines.extend(
+                    [
+                        "<Tool",
+                        'Name="VCLinkerTool"',
+                        f'TargetMachine="{target_machine:s}"',
+                        "/>",
+                    ]
+                )
+            lines.append("</Configuration>")
+            file_reader = self._CreateFileReader(lines)
+
+            project_configuration = file_reader._ReadConfiguration("<Configuration")
+
+            self.assertEqual(
+                project_configuration.target_machine, expected_target_machine
+            )
+
+    def testReadConfigurations(self):
+        """Tests the _ReadConfigurations function."""
+        file_reader = self._CreateFileReader(
+            [
+                "<Platforms>",
+                "<Configurations>",
+                "<Configuration",
+                'Name="Release|Win32"',
+                "</Configuration>",
+                "<Other>",
+                "<Configuration",
+                'Name="Release|x64"',
+                "</Configuration>",
+                "</Configurations>",
+                "<Configuration",
+                'Name="Other|Win32"',
+                "</Configuration>",
+            ]
+        )
+        project_information = resources.VSProjectInformation()
+
+        file_reader._ReadConfigurations(project_information)
+
+        configurations = project_information.configurations
+        self.assertEqual(configurations.number_of_configurations, 2)
+        self.assertEqual(configurations.names, ["Release"])
+        self.assertEqual(configurations.platforms, ["Win32", "x64"])
+
+    def testReadConfigurationsWithoutSection(self):
+        """Tests the _ReadConfigurations function without a section."""
+        file_reader = self._CreateFileReader(
+            ["<Configuration", 'Name="Release|Win32"', "</Configuration>"]
+        )
+        project_information = resources.VSProjectInformation()
+
+        file_reader._ReadConfigurations(project_information)
+
+        self.assertEqual(project_information.configurations.number_of_configurations, 0)
+
+    def testReadFilesPerFilter(self):
+        """Tests the _ReadFiles function with files in different filters."""
+        lines = ["<Files>"]
+        for filter_name, filename in (
+            ("Source Files", "a.c"),
+            ("Header Files", "a.h"),
+            ("Resource Files", "a.rc"),
+            ("Other Files", "a.txt"),
+        ):
+            lines.extend(
+                [
+                    "<Filter",
+                    f'Name="{filter_name:s}"',
+                    ">",
+                    "<File",
+                    f'RelativePath="{filename:s}"',
+                    'RelativePath="unterminated',
+                    ">",
+                    "</File>",
+                    "</Filter>",
+                ]
+            )
+        lines.extend(["</Files>", "<Filter", 'Name="Source Files"'])
+        lines.append('RelativePath="b.c"')
+
+        file_reader = self._CreateFileReader(lines)
+        project_information = resources.VSProjectInformation()
+
+        file_reader._ReadFiles(project_information)
+
+        self.assertEqual(project_information.source_files, ["a.c"])
+        self.assertEqual(project_information.header_files, ["a.h"])
+        self.assertEqual(project_information.resource_files, ["a.rc"])
+
+    def testReadProjectInformationValues(self):
+        """Tests the values read by the _ReadProjectInformation function."""
+        file_reader = self._CreateFileReader(
+            [
+                'Name="test"',
+                'ProjectGUID="{C42F5217-137D-4F10-9D6A-3C6D44E43453}"',
+                'RootNamespace="space"',
+                'Keyword="Win32Proj"',
+                ">",
+                'Name="other"',
+            ]
+        )
+        project_information = resources.VSProjectInformation()
+
+        file_reader._ReadProjectInformation(project_information)
+
+        self.assertEqual(project_information.name, "test")
+        self.assertEqual(
+            project_information.guid, "C42F5217-137D-4F10-9D6A-3C6D44E43453"
+        )
+        self.assertEqual(project_information.root_name_space, "space")
+        self.assertEqual(project_information.keyword, "Win32Proj")
+
+    @test_lib.skipUnlessHasTestFile(["2008.vcproj"])
+    def testReadProjectValues(self):
+        """Tests the values read by the ReadProject function."""
+        file_reader = readers.VS2008ProjectFileReader()
+        file_reader.Open(self._GetTestFilePath(["2008.vcproj"]))
+        try:
+            self.assertTrue(file_reader.ReadHeader())
+            project_information = file_reader.ReadProject()
+        finally:
+            file_reader.Close()
+
+        self.assertEqual(project_information.name, "libcerror")
+        self.assertEqual(
+            project_information.guid, "C42F5217-137D-4F10-9D6A-3C6D44E43453"
+        )
+        configurations = project_information.configurations
+        self.assertEqual(configurations.names, ["Release", "VSDebug"])
+        self.assertEqual(configurations.platforms, ["Win32"])
+        self.assertIn(
+            "..\\..\\libcerror\\libcerror_error.c", project_information.source_files
+        )
+
 
 # TODO: add tests for VS2010ProjectFileReader
 # TODO: add tests for VS2012ProjectFileReader
@@ -245,6 +461,19 @@ class VSSolutionFileReaderTest(test_lib.BaseTestCase):
 
     # pylint: disable=protected-access
 
+    def _CreateFileReader(self, lines):
+        """Creates a solution file reader of lines of text.
+
+        Args:
+          lines (list[str]): lines of text.
+
+        Returns:
+          VS2008SolutionFileReader: solution file reader.
+        """
+        file_reader = readers.VS2008SolutionFileReader()
+        file_reader._file = io.BytesIO("\r\n".join(lines).encode("utf-8"))
+        return file_reader
+
     def testCheckVisualStudioVersion(self):
         """Tests the _CheckVisualStudioVersion function."""
         file_reader = readers.VS2012SolutionFileReader()
@@ -252,10 +481,97 @@ class VSSolutionFileReaderTest(test_lib.BaseTestCase):
         result = file_reader._CheckVisualStudioVersion("")
         self.assertFalse(result)
 
-    # TODO: add tests for ReadConfigurations function.
-    # TODO: add tests for ReadHeader function.
-    # TODO: add tests for ReadProject function.
     # TODO: add tests for ReadProjects function.
+
+    def testReadConfigurations(self):
+        """Tests the ReadConfigurations function."""
+        file_reader = self._CreateFileReader(
+            [
+                "Global",
+                "\tGlobalSection(SolutionConfigurationPlatforms) = preSolution",
+                "\t\tRelease|Win32 = Release|Win32",
+                "\t\tRelease|x64 = Release|Win32",
+                "\t\tOther|x64 = Release|x64",
+                "\t\tOther|Win32",
+                "\t\tVSDebug|Win32 = VSDebug|Win32",
+                "\tEndGlobalSection",
+                "\t\tIgnored|Win32 = Ignored|Win32",
+                "EndGlobal",
+            ]
+        )
+
+        solution_configurations = file_reader.ReadConfigurations()
+
+        self.assertEqual(solution_configurations.number_of_configurations, 2)
+        self.assertEqual(solution_configurations.names, ["Release", "VSDebug"])
+        self.assertEqual(solution_configurations.platforms, ["Win32"])
+
+    def testReadHeader(self):
+        """Tests the ReadHeader function."""
+        format_line = "Microsoft Visual Studio Solution File, Format Version 10.00"
+        test_cases = [
+            (["\ufeff", format_line], True),
+            (["\ufeff", format_line, "# Visual C++ Express 2008", "Global"], True),
+            (["", format_line], False),
+            (["\ufeff"], False),
+            (["\ufeff", "Bogus"], False),
+            (["\ufeff", format_line.replace("10.00", "11.00")], False),
+            # The 2008 format does not support VisualStudioVersion.
+            (["\ufeff", format_line, "VisualStudioVersion = 12.0.21005.1"], False),
+        ]
+        for lines, expected_result in test_cases:
+            file_reader = self._CreateFileReader(lines)
+
+            self.assertEqual(file_reader.ReadHeader(), expected_result, msg=lines)
+
+    def testReadHeaderWithVisualStudioVersion(self):
+        """Tests the ReadHeader function with a supported VisualStudioVersion."""
+        file_reader = readers.VS2013SolutionFileReader()
+        file_reader._file = io.BytesIO(
+            b"\xef\xbb\xbf\r\n"
+            b"Microsoft Visual Studio Solution File, Format Version 12.00\r\n"
+            b"VisualStudioVersion = 12.0.21005.1\r\n"
+            b"Global\r\n"
+        )
+
+        self.assertTrue(file_reader.ReadHeader())
+        self.assertEqual(file_reader._ReadLine(), "Global")
+
+    def testReadProject(self):
+        """Tests the ReadProject function."""
+        prefix = 'Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = '
+        file_reader = self._CreateFileReader(
+            [
+                f'{prefix:s}"test", "test\\test.vcproj", "{{A-B-C-D-E}}"',
+                "\tProjectSection(ProjectDependencies) = postProject",
+                "\t\t{1-2-3-4-5} = {1-2-3-4-5}",
+                "\t\t{1-2-3-4-6} = {1-2-3-4-7}",
+                "\t\tmalformed",
+                "\tEndProjectSection",
+                "\t\t{1-2-3-4-8} = {1-2-3-4-8}",
+                "EndProject",
+            ]
+        )
+
+        solution_project = file_reader.ReadProject()
+
+        self.assertEqual(solution_project.name, "test")
+        self.assertEqual(solution_project.filename, "test\\test")
+        self.assertEqual(solution_project.guid, "a-b-c-d-e")
+        self.assertEqual(solution_project.dependencies, ["1-2-3-4-5"])
+        self.assertIsNone(file_reader.ReadProject())
+
+    def testReadProjectWithUnsupportedLine(self):
+        """Tests the ReadProject function with an unsupported project line."""
+        file_reader = self._CreateFileReader(
+            [
+                'Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "test", '
+                '"test\\test.vcxproj", "{A-B-C-D-E}"',
+                "EndProject",
+            ]
+        )
+
+        self.assertIsNone(file_reader.ReadProject())
 
 
 class VS2008SolutionFileReaderTest(test_lib.BaseTestCase):
